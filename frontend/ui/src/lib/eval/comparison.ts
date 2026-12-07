@@ -143,15 +143,16 @@ export interface CountBlock {
 export interface ScorerAggregate {
   name: string;
   version: string;
-  valueType: ScorerValueType;
+  /** Mixed when comparable pairs for this scorer have different observed value types. */
+  valueType: ScorerValueType | "mixed";
   direction: ScorerDirection;
-  /** Means over paired, successfully-scored cells only (null for categorical). */
+  /** Means over homogeneous, paired, successfully-scored cells only. */
   candidateMean: number | null;
   baselineMean: number | null;
   delta: number | null;
-  /** How many paired cells were included in the means (the denominator). */
+  /** Comparable pairs; the denominator only when a mean or transitions are reported. */
   pairedCount: number;
-  /** Categorical only: transition tallies over paired, successfully-scored cells. */
+  /** Transition tallies for homogeneous, non-directional pairs only. */
   transitions?: { changed: number; unchanged: number };
 }
 
@@ -345,6 +346,7 @@ export function compareRuns(input: CompareRunsInput): CompareRunsOutput {
   // Per-scorer aggregate accumulators over paired, successfully-scored cells.
   interface Agg {
     valueType: ScorerValueType;
+    mixed: boolean;
     direction: ScorerDirection;
     candSum: number;
     baseSum: number;
@@ -462,6 +464,7 @@ export function compareRuns(input: CompareRunsInput): CompareRunsOutput {
             aggByScorer.get(scorerName) ??
             ({
               valueType: observedValueType,
+              mixed: false,
               direction,
               candSum: 0,
               baseSum: 0,
@@ -469,6 +472,9 @@ export function compareRuns(input: CompareRunsInput): CompareRunsOutput {
               changed: 0,
               unchanged: 0,
             } as Agg);
+          // A scorer may emit different kinds across cases even when each pair
+          // agrees on its kind. No single mean or transition count describes them.
+          if (agg.valueType !== observedValueType) agg.mixed = true;
           if (observedValueType === "categorical" || direction === "none") {
             if (cell.classification === "changed") agg.changed += 1;
             else agg.unchanged += 1;
@@ -551,9 +557,23 @@ export function compareRuns(input: CompareRunsInput): CompareRunsOutput {
   const scorers: ScorerAggregate[] = scorerOrder.map((name) => {
     const agg = aggByScorer.get(name);
     const meta = metaByName.get(name);
+    const version = meta?.version ?? "";
+    // Preserve the valid case comparisons and their count, but do not present
+    // incompatible observations as one measuring instrument.
+    if (agg?.mixed) {
+      return {
+        name,
+        version,
+        valueType: "mixed",
+        direction: "none",
+        candidateMean: null,
+        baselineMean: null,
+        delta: null,
+        pairedCount: agg.n,
+      };
+    }
     const valueType = agg?.valueType ?? meta?.valueType ?? "numeric";
     const direction = agg?.direction ?? meta?.direction ?? defaultDirection(valueType);
-    const version = meta?.version ?? "";
     if (!agg || agg.n === 0) {
       return {
         name,
