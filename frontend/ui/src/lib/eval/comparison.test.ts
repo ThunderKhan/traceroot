@@ -570,6 +570,71 @@ describe("cross-side type mismatch", () => {
   });
 });
 
+describe("mixed observed scorer types across paired cases", () => {
+  const numeric = [num("acc", 0.8), num("acc", 0.4)] as const;
+  const boolean = [score("acc", { boolValue: true }), score("acc", { boolValue: false })] as const;
+  const categorical = [
+    score("acc", { stringValue: "good" }),
+    score("acc", { stringValue: "bad" }),
+  ] as const;
+
+  it.each([
+    ["numeric and categorical", numeric, categorical],
+    ["numeric and boolean", numeric, boolean],
+    ["boolean and categorical", boolean, categorical],
+  ] as const)("does not aggregate %s as a single kind, in either order", (_name, a, b) => {
+    const input = build({
+      candidateResults: [result("a", { scores: [a[0]] }), result("b", { scores: [b[0]] })],
+      baselineResults: [result("a", { scores: [a[1]] }), result("b", { scores: [b[1]] })],
+    });
+    const forward = compareRuns(input);
+    const reverse = compareRuns({
+      ...input,
+      candidateResults: [...input.candidateResults].reverse(),
+      baselineResults: [...input.baselineResults].reverse(),
+    });
+    expect(forward.comparison).toEqual(reverse.comparison);
+    expect(forward.comparison.scorers[0]).toEqual({
+      name: "acc",
+      version: "unversioned",
+      valueType: "mixed",
+      direction: "none",
+      candidateMean: null,
+      baselineMean: null,
+      delta: null,
+      pairedCount: 2,
+    });
+    expect(forward.comparison.state).toBe("trustworthy");
+    expect(forward.results.map((r) => r.comparableCellCount)).toEqual([1, 1]);
+    expect(forward.results).toEqual([...reverse.results].reverse());
+    expect(forward.comparison.scoreCellCounts.not_comparable).toBe(0);
+  });
+
+  it("does not let an incompatible or missing pair make a homogeneous aggregate mixed", () => {
+    const out = compareRuns(
+      build({
+        candidateResults: [
+          result("a", { scores: [num("acc", 0.8)] }),
+          result("b", { scores: [score("acc", { stringValue: "good" })] }),
+          result("c", { scores: [score("acc", { boolValue: true })] }),
+        ],
+        baselineResults: [
+          result("a", { scores: [num("acc", 0.4)] }),
+          result("b", { scores: [num("acc", 0.2)] }),
+          result("c"),
+        ],
+      }),
+    );
+    expect(out.comparison.scorers[0]).toMatchObject({
+      valueType: "numeric",
+      candidateMean: 0.8,
+      baselineMean: 0.4,
+      pairedCount: 1,
+    });
+    expect(out.comparison.scoreCellCounts.not_comparable).toBe(2);
+  });
+});
+
 describe("non-finite stored values", () => {
   it("a non-finite numeric value can never yield a directional verdict or feed a mean", () => {
     const out = compareRuns(
